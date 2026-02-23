@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JAIME'S HORARIOS - Suite Académica</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100;300;400;700;900&display=swap" rel="stylesheet">
+    
+    <!-- Firebase SDKs & Persistence Logic -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, collection, getDocs, deleteDoc, query } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Configuración de Firebase proporcionada por el entorno
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'jaimes-horarios-v2';
+
+        window.db = db;
+        window.auth = auth;
+        window.appId = appId;
+
+        // Motor de Persistencia (Reglas 1, 2 y 3)
+        window.loadCloudData = async () => {
+            const user = auth.currentUser;
+            if (!user) return;
+
+            try {
+                // Cargar eventos del planificador
+                const eventsCol = collection(db, 'artifacts', appId, 'users', user.uid, 'events');
+                const eventDocs = await getDocs(eventsCol);
+                window.events = {};
+                eventDocs.forEach(docSnap => {
+                    window.events[docSnap.id] = docSnap.data().items || [];
+                });
+
+                // Cargar notas académicas
+                const gradesCol = collection(db, 'artifacts', appId, 'users', user.uid, 'grades');
+                const gradeDocs = await getDocs(gradesCol);
+                window.subjectGrades = {};
+                gradeDocs.forEach(docSnap => {
+                    window.subjectGrades[docSnap.id] = docSnap.data().rows || [];
+                });
+                
+                window.isDataLoaded = true;
+                console.log("Datos sincronizados con éxito.");
+            } catch (error) {
+                console.error("Error en la sincronización inicial:", error);
+            }
+        };
+
+        window.saveEventsToCloud = async (dateKey) => {
+            const user = auth.currentUser;
+            if (!user || !window.events[dateKey]) return;
+            showSyncStatus(true);
+            const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'events', dateKey);
+            await setDoc(docRef, { items: window.events[dateKey] });
+            setTimeout(() => showSyncStatus(false), 1000);
+        };
+
+        window.saveGradesToCloud = async (subjectId) => {
+            const user = auth.currentUser;
+            if (!user || !window.subjectGrades[subjectId]) return;
+            showSyncStatus(true);
+            const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'grades', subjectId);
+            await setDoc(docRef, { rows: window.subjectGrades[subjectId] });
+            setTimeout(() => showSyncStatus(false), 1000);
+        };
+
+        const initAuth = async () => {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+                await signInAnonymously(auth);
+            }
+        };
+
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                await window.loadCloudData();
+                render();
+            }
+        });
+
+        initAuth();
+
+        function showSyncStatus(show) {
+            const el = document.getElementById('sync-indicator');
+            if (el) el.style.opacity = show ? "1" : "0";
+        }
+    </script>
+
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        
+        body.mode-study { background-color: #000 !important; color: #fff !important; }
+        body.mode-rest { background-color: #EAFF00 !important; color: #000 !important; }
+        
+        .transition-theme { transition: background-color 0.7s ease, color 0.7s ease; }
+        
+        .timer-display { font-size: 12rem; line-height: 1; font-weight: 300; letter-spacing: -0.05em; }
+        @media (max-width: 768px) { .timer-display { font-size: 4rem; } }
+
+        .nav-btn.active { border-bottom: 2px solid currentColor; opacity: 1; }
+        .nav-btn { opacity: 0.3; transition: all 0.3s ease; cursor: pointer; }
+        .nav-btn:hover { opacity: 1; }
+
+        .chat-view-height { height: calc(100vh - 250px); }
+
+        .btn-interact { transition: all 0.2s ease; }
+        .btn-interact:active { transform: scale(0.95); }
+    </style>
+</head>
+<body class="bg-white text-black transition-theme selection:bg-black selection:text-white">
+
+    <!-- SYNC INDICATOR -->
+    <div id="sync-indicator" class="fixed bottom-8 left-8 flex items-center gap-2 opacity-0 transition-opacity duration-300 pointer-events-none z-[100]">
+        <div class="w-2 h-2 bg-black rounded-full animate-ping"></div>
+        <span class="text-[9px] font-black uppercase tracking-widest opacity-40">Guardando Cambios</span>
+    </div>
+
+    <!-- NAVIGATION -->
+    <nav id="main-nav" class="sticky top-0 z-50 backdrop-blur-md border-b border-black/5 bg-white/90 transition-colors duration-700">
+        <div class="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
+            <div class="flex items-center gap-4 sm:gap-8 overflow-x-auto no-scrollbar">
+                <button onclick="setView('home')" class="nav-btn active text-[9px] font-black uppercase tracking-[0.2em] whitespace-nowrap py-1">Horario</button>
+                <button onclick="setView('planner')" class="nav-btn text-[9px] font-black uppercase tracking-[0.2em] whitespace-nowrap py-1">Planificador</button>
+                <button onclick="setView('grades')" class="nav-btn text-[9px] font-black uppercase tracking-[0.2em] whitespace-nowrap py-1">Notas</button>
+                <button onclick="setView('focus')" class="nav-btn text-[9px] font-black uppercase tracking-[0.2em] whitespace-nowrap py-1">Enfoque</button>
+                <button onclick="setView('chat')" class="nav-btn text-[9px] font-black uppercase tracking-[0.2em] whitespace-nowrap py-1 flex items-center gap-1">
+                    <i data-lucide="sparkles" class="w-3 h-3"></i> Intelligence IA
+                </button>
+            </div>
+            <div id="nav-tag" class="text-[10px] font-black uppercase tracking-[0.2em] opacity-20 hidden md:block">Terminal Jaime v2.6</div>
+        </div>
+    </nav>
+
+    <main id="view-container" class="w-full">
+        <div class="flex flex-col items-center justify-center h-[60vh] gap-4">
+            <div class="w-10 h-10 border-2 border-black border-t-transparent rounded-full animate-spin"></div>
+            <p class="opacity-30 italic text-[10px] font-black uppercase tracking-widest">Sincronizando Información Académica...</p>
+        </div>
+    </main>
+
+    <footer id="main-footer" class="max-w-7xl mx-auto px-6 py-20 border-t border-black/5 flex justify-end">
+        <p class="text-[10px] font-bold opacity-20 uppercase tracking-[0.8em]">JAIME'S HORARIOS • 2026</p>
+    </footer>
+
+    <script type="text/javascript">
+        // Estado de la aplicación
+        let currentView = 'home';
+        if (!window.events) window.events = {}; 
+        if (!window.subjectGrades) window.subjectGrades = {}; 
+        let selectedDate = new Date();
+        let selectedSubjectId = null;
+        let activeGradeSubjectId = null;
+        let timerMode = 'study'; 
+        let timeLeft = 50 * 60;
+        let isTimerRunning = false;
+        let timerInterval = null;
+        let audioCtx = null;
+        let noiseSource = null;
+        let chatMessages = [{ role: 'assistant', text: 'Hola Jaime. Los sistemas de persistencia están activos. Todo lo que guardes se sincronizará con tu cuenta automáticamente.' }];
+        let isChatLoading = false;
+
+        const scheduleData = [
+            { id: 'estadistica', name: 'ESTADÍSTICA AVANZADA', isRecovery: true, slots: [], details: { examen: '02 JUNIO 2026', evaluacion: [{ parte: 'Examen Recuperación', peso: '100%' }], temario: ['Inferencia Estadística', 'Contrastes de Hipótesis', 'Regresión', 'Varianza'] } },
+            { id: 'matematicas', name: 'MATEMÁTICAS', isRecovery: true, slots: [], details: { examen: '01 JUNIO 2026', evaluacion: [{ parte: 'Examen Recuperación', peso: '100%' }], temario: ['Álgebra Lineal', 'Cálculo Diferencial', 'Integración', 'Optimización'] } },
+            { id: 'historia', name: 'HISTORIA ECONÓMICA', slots: [{ day: 'Lunes', start: 11, end: 13 }, { day: 'Jueves', start: 9, end: 11 }], details: { examen: '15 JUNIO 2026', evaluacion: [{ parte: 'Examen Final', peso: '60%' }, { parte: 'Prácticas', peso: '40%' }], temario: ['Pre-Industrial', 'Gran Divergencia', 'Globalización'] } },
+            { id: 'micro', name: 'MICROECONOMÍA', slots: [{ day: 'Martes', start: 11, end: 13 }, { day: 'Viernes', start: 9, end: 11 }], details: { examen: '17 JUNIO 2026', evaluacion: [{ parte: 'Parcial', peso: '30%' }, { parte: 'Final', peso: '70%' }], temario: ['Consumidor', 'Producción', 'Mercados'] } },
+            { id: 'instrumentos', name: 'ANÁLISIS DEL ENTORNO', slots: [{ day: 'Lunes', start: 9, end: 11 }, { day: 'Miércoles', start: 9, end: 11 }], details: { examen: '17 JUNIO 2026', evaluacion: [{ parte: 'Proyecto País', peso: '50%' }, { parte: 'Pruebas', peso: '50%' }], temario: ['Macromagnitudes', 'Ciclos', 'Sector Exterior'] } },
+            { id: 'gestion', name: 'GESTIÓN FINANCIERA', slots: [{ day: 'Martes', start: 9, end: 11 }, { day: 'Viernes', start: 11, end: 13 }], details: { examen: '03 JUNIO 2026', evaluacion: [{ parte: 'Teoría', peso: '40%' }, { parte: 'Práctica', peso: '40%' }, { parte: 'Actitud', peso: '20%' }], temario: ['Fundamentos', 'Valoración', 'VAN/TIR', 'Estructura Capital'] } }
+        ];
+
+        // --- NAVEGACIÓN ---
+        function setView(view) {
+            currentView = view;
+            document.querySelectorAll('.nav-btn').forEach(btn => {
+                btn.classList.remove('active');
+                if(btn.innerText.toLowerCase().includes(view.toLowerCase()) || (view === 'chat' && btn.innerText.includes('Intelligence'))) btn.classList.add('active');
+            });
+            if (view !== 'focus') {
+                document.body.className = 'bg-white text-black transition-theme selection:bg-black selection:text-white';
+                document.getElementById('main-nav').className = 'sticky top-0 z-50 backdrop-blur-md border-b border-black/5 bg-white/90 transition-colors duration-700';
+                stopNoise();
+            }
+            render();
+            window.scrollTo(0, 0);
+        }
+
+        function render() {
+            if (!window.isDataLoaded) return;
+            const container = document.getElementById('view-container');
+            if (!container) return;
+            container.innerHTML = '';
+            switch(currentView) {
+                case 'home': renderHome(container); break;
+                case 'planner': renderPlanner(container); break;
+                case 'grades': renderGrades(container); break;
+                case 'focus': renderFocus(container); break;
+                case 'chat': renderChat(container); break;
+                case 'details': renderDetails(container); break;
+            }
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function renderHome(container) {
+            const days = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
+            const hours = [9, 10, 11, 12];
+            container.innerHTML = `
+                <div class="max-w-7xl mx-auto px-6 py-12">
+                    <header class="mb-16 border-b border-black/5 pb-16">
+                        <div class="flex flex-col md:flex-row justify-between items-baseline gap-4">
+                            <div>
+                                <h1 class="text-4xl font-light tracking-[0.3em] uppercase mb-2">JAIME'S <span class="font-bold">HORARIOS</span></h1>
+                                <p class="text-[10px] font-bold uppercase tracking-[0.5em] opacity-30">Academic Suite • 2026</p>
+                            </div>
+                            <div class="text-[10px] font-bold uppercase tracking-[0.2em] opacity-40 flex items-center gap-3">
+                                <i data-lucide="calendar"></i> ${new Intl.DateTimeFormat('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())}
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-px bg-black/5 border border-black/5 mb-32">
+                        ${scheduleData.map(s => `
+                            <button onclick="showDetails('${s.id}')" class="group p-10 bg-white hover:bg-black hover:text-white transition-all duration-500 text-left relative">
+                                ${s.isRecovery ? `<div class="absolute top-4 right-4 text-amber-500 group-hover:text-white"><i data-lucide="alert-circle"></i></div>` : ''}
+                                <div class="text-[9px] font-bold uppercase opacity-30 group-hover:opacity-50 mb-6">${s.isRecovery ? 'Recuperación' : 'Asignatura'}</div>
+                                <h3 class="text-xs font-bold tracking-tighter mb-8 leading-tight uppercase line-clamp-2">${s.name}</h3>
+                                <i data-lucide="arrow-right" class="opacity-0 group-hover:opacity-100 transition-all"></i>
+                            </button>`).join('')}
+                    </div>
+
+                    <div class="mb-32 overflow-x-auto no-scrollbar">
+                        <table class="w-full border-collapse min-w-[900px]">
+                            <thead><tr class="border-b border-black/10"><th class="p-8 text-left text-[10px] font-bold text-black/20 uppercase tracking-[0.4em] w-32">Hora</th>${days.map(d => `<th class="p-8 text-center text-[11px] font-bold text-black uppercase tracking-[0.3em]">${d}</th>`).join('')}</tr></thead>
+                            <tbody>
+                                ${hours.map(h => `
+                                    <tr class="border-b border-black/5 last:border-0">
+                                        <td class="p-8 text-xs font-bold text-black/20 align-top">${h < 10 ? '0'+h : h}:00</td>
+                                        ${days.map(d => {
+                                            const subject = scheduleData.find(s => s.slots.some(sl => sl.day === d && h >= sl.start && h < sl.end));
+                                            if (subject && subject.slots.some(sl => sl.day === d && sl.start === h)) {
+                                                return `<td rowspan="2" class="p-1"><button onclick="showDetails('${subject.id}')" class="w-full h-full min-h-[160px] p-6 flex flex-col justify-between text-left transition-all duration-500 hover:bg-black hover:text-white group border border-transparent hover:border-black"><div class="flex justify-between items-start opacity-30 group-hover:opacity-50"><i data-lucide="clock"></i><span class="text-[9px] font-bold tracking-widest uppercase">${h}:00 — ${h+2}:00</span></div><div><h4 class="text-sm font-bold tracking-tight mb-1 uppercase">${subject.name}</h4><div class="w-[20px] h-[1px] bg-current opacity-30"></div></div></button></td>`;
+                                            } else if (subject) return '';
+                                            return `<td class="p-1 h-24"><div class="h-full w-full bg-black/[0.01]"></div></td>`;
+                                        }).join('')}
+                                    </tr>`).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>`;
+        }
+
+        function renderPlanner(container) {
+            const dateKey = selectedDate.toLocaleDateString('sv-SE');
+            const dayEvents = window.events[dateKey] || [];
+
+            // Generar cuadrícula de días para el mes actual
+            const year = selectedDate.getFullYear();
+            const month = selectedDate.getMonth();
+            const firstDay = new Date(year, month, 1).getDay();
+            const offset = firstDay === 0 ? 6 : firstDay - 1;
+            const lastDate = new Date(year, month + 1, 0).getDate();
+
+            container.innerHTML = `
+                <div class="max-w-7xl mx-auto px-6 py-12">
+                    <header class="mb-20"><h1 class="text-4xl font-light tracking-[0.3em] uppercase mb-4">Planificador</h1><p class="text-[10px] font-bold uppercase tracking-[0.5em] opacity-30">Datos Guardados</p></header>
+                    <div class="grid lg:grid-cols-12 gap-16">
+                        <div class="lg:col-span-7">
+                            <div class="flex items-center justify-between mb-12">
+                                <h2 class="text-xl font-bold uppercase tracking-widest text-black">${new Intl.DateTimeFormat('es-ES', { month: 'long', year: 'numeric' }).format(selectedDate)}</h2>
+                                <div class="flex gap-4">
+                                    <button onclick="changeMonth(-1)" class="p-2 hover:bg-black hover:text-white rounded-sm transition-all btn-interact"><i data-lucide="chevron-left"></i></button>
+                                    <button onclick="changeMonth(1)" class="p-2 hover:bg-black hover:text-white rounded-sm transition-all btn-interact"><i data-lucide="chevron-right"></i></button>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-7 gap-px bg-black/5 border border-black/5">
+                                ${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(d => `<div class="bg-white p-4 text-center text-[10px] font-black opacity-30 uppercase">${d}</div>`).join('')}
+                                ${Array.from({length: 42}, (_, i) => {
+                                    const dayNum = i - offset + 1;
+                                    if (dayNum <= 0 || dayNum > lastDate) return `<div class="h-24 bg-black/[0.01]"></div>`;
+                                    
+                                    const d = new Date(year, month, dayNum);
+                                    const dKey = d.toLocaleDateString('sv-SE');
+                                    const isSelected = dKey === dateKey;
+                                    const hasEvents = window.events[dKey]?.length > 0;
+                                    
+                                    return `<button onclick="selectDate('${d.toISOString()}')" class="h-24 p-4 bg-white relative transition-all text-left hover:bg-black hover:text-white btn-interact ${isSelected ? 'bg-black text-white' : ''}">
+                                        <span class="text-xs font-bold">${dayNum}</span>
+                                        ${hasEvents ? `<div class="absolute bottom-4 right-4 w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-white' : 'bg-black'}"></div>` : ''}
+                                    </button>`;
+                                }).join('')}
+                            </div>
+                        </div>
+                        <div class="lg:col-span-5 border-l border-black/5 pl-0 lg:pl-16">
+                            <div class="flex justify-between items-baseline mb-12">
+                                <h3 class="text-2xl font-light tracking-tight uppercase text-black">${new Intl.DateTimeFormat('es-ES', { weekday: 'long', day: 'numeric' }).format(selectedDate)}</h3>
+                                <button onclick="toggleEventForm()" class="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest hover:opacity-50 btn-interact"><i data-lucide="plus"></i> Añadir</button>
+                            </div>
+                            <div id="event-form" class="hidden mb-12 p-8 border border-black bg-black text-white rounded-sm space-y-6">
+                                <div class="grid grid-cols-2 gap-4">
+                                    <div><label class="text-[9px] opacity-50 block uppercase mb-1">Inicio</label><input id="ev-in" type="time" class="bg-transparent border-b border-white/20 w-full py-2 outline-none font-light text-lg text-white" value="09:00"></div>
+                                    <div><label class="text-[9px] opacity-50 block uppercase mb-1">Fin</label><input id="ev-out" type="time" class="bg-transparent border-b border-white/20 w-full py-2 outline-none font-light text-lg text-white" value="10:00"></div>
+                                </div>
+                                <input id="ev-text" type="text" placeholder="¿Qué tienes planeado?" class="bg-transparent border-b border-white/20 w-full py-2 outline-none text-sm text-white">
+                                <button onclick="saveEvent()" class="w-full py-4 bg-white text-black text-[10px] font-black uppercase tracking-widest btn-interact">Guardar</button>
+                            </div>
+                            <div class="space-y-4">
+                                ${dayEvents.length === 0 ? `<div class="py-20 text-center opacity-20 italic">No hay registros hoy</div>` : dayEvents.map(ev => `
+                                    <div class="flex gap-8 items-start py-6 border-b border-black/5 group">
+                                        <div class="text-[9px] font-black opacity-30 uppercase w-20 flex flex-col"><span>De: ${ev.startHour}</span><span>A: ${ev.endHour}</span></div>
+                                        <p class="flex-1 text-sm font-medium uppercase text-black">${ev.text}</p>
+                                        <button onclick="deleteEvent('${ev.id}')" class="opacity-0 group-hover:opacity-100 transition-opacity btn-interact"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                                    </div>`).join('')}
+                            </div>
+                        </div>
+                    </div>
+                </div>`;
+        }
+
+        function renderGrades(container) {
+            const subject = scheduleData.find(s => s.id === activeGradeSubjectId);
+            const rows = window.subjectGrades[activeGradeSubjectId] || [];
+            const totalWeight = rows.reduce((acc, curr) => acc + Number(curr.weight || 0), 0);
+            const finalScore = rows.reduce((acc, curr) => acc + (Number(curr.score || 0) * (Number(curr.weight || 0) / 100)), 0).toFixed(2);
+
+            container.innerHTML = `
+                <div class="max-w-7xl mx-auto px-6 py-12">
+                    <header class="mb-20"><h1 class="text-4xl font-light tracking-[0.3em] uppercase mb-4 text-black">Control de Notas</h1></header>
+                    <div class="grid lg:grid-cols-12 gap-16">
+                        <div class="lg:col-span-4 space-y-4">
+                            ${scheduleData.map(s => `
+                                <button onclick="setActiveGrade('${s.id}')" class="w-full p-6 text-left border transition-all duration-300 rounded-sm relative btn-interact ${activeGradeSubjectId === s.id ? 'bg-black text-white border-black' : 'bg-white border-black/5 hover:border-black'}">
+                                    <span class="text-xs font-bold uppercase">${s.name}</span>
+                                </button>`).join('')}
+                        </div>
+                        <div class="lg:col-span-8">
+                            ${subject ? `
+                                <div class="space-y-8 animate-in fade-in duration-500">
+                                    <div class="flex justify-between items-end border-b border-black pb-8">
+                                        <div><h2 class="text-3xl font-light tracking-tight uppercase text-black">${subject.name}</h2><span class="text-[10px] font-bold opacity-40 text-black">Peso Total: ${totalWeight}%</span></div>
+                                        <span class="text-5xl font-black text-black">${finalScore}</span>
+                                    </div>
+                                    <div class="space-y-4">
+                                        ${rows.map(r => `
+                                            <div class="grid grid-cols-12 gap-4 items-center border-b border-black/5 py-4">
+                                                <div class="col-span-7"><input type="text" onchange="updateGradeRow('${r.id}', 'name', this.value)" value="${r.name}" placeholder="Examen, Práctica..." class="w-full bg-transparent outline-none text-sm font-medium text-black"></div>
+                                                <div class="col-span-2 text-center"><input type="number" onchange="updateGradeRow('${r.id}', 'weight', this.value)" value="${r.weight || ''}" placeholder="%" class="w-full text-center outline-none font-bold text-black"></div>
+                                                <div class="col-span-2 text-center"><input type="number" step="0.1" onchange="updateGradeRow('${r.id}', 'score', this.value)" value="${r.score || ''}" placeholder="0.0" class="w-full text-center outline-none font-black text-black"></div>
+                                                <button onclick="deleteGradeRow('${r.id}')" class="col-span-1 opacity-20 hover:opacity-100 btn-interact"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                                            </div>`).join('')}
+                                        <button onclick="addGradeRow()" class="w-full py-4 border border-dashed border-black/10 text-[10px] font-black uppercase tracking-widest opacity-40 hover:opacity-100 transition-all text-black btn-interact">Añadir Componente</button>
+                                    </div>
+                                </div>` : `<div class="h-64 border border-dashed border-black/10 flex items-center justify-center opacity-20 italic">Selecciona asignatura del menú lateral</div>`}
+                        </div>
+                    </div>
+                </div>`;
+        }
+
+        function renderChat(container) {
+            container.innerHTML = `
+                <div class="w-full flex flex-col items-center">
+                    <main class="md:w-[60%] w-[95%] pt-12 flex flex-col chat-view-height">
+                        <div class="flex items-center justify-between mb-8 border-b border-black/5 pb-8">
+                            <div class="flex items-center gap-4">
+                                <div class="w-12 h-12 bg-black rounded-2xl flex items-center justify-center text-white shadow-xl"><i data-lucide="terminal"></i></div>
+                                <div><h1 class="text-xl font-black tracking-tight uppercase text-black">IA INTELLIGENCE</h1><div class="flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span><p class="text-[10px] font-bold uppercase tracking-widest opacity-40 text-black">Resumidor Maestro</p></div></div>
+                            </div>
+                        </div>
+
+                        <div id="chat-messages" class="flex-1 overflow-y-auto px-2 space-y-12 mb-10 no-scrollbar scroll-smooth">
+                            ${chatMessages.map(msg => `
+                                <div class="flex gap-6 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}">
+                                    ${msg.role === 'assistant' ? '<div class="w-10 h-10 rounded-xl bg-black text-white flex-shrink-0 flex items-center justify-center shadow-lg"><i data-lucide="sparkles"></i></div>' : ''}
+                                    <div class="w-full p-10 rounded-[2.5rem] text-lg leading-relaxed ${msg.role === 'user' ? 'bg-black text-white shadow-2xl' : 'bg-white border border-black/10 shadow-sm'}">
+                                        <div class="flex items-center gap-2 mb-6 opacity-30"><i data-lucide="${msg.role === 'user' ? 'user' : 'bot'}"></i><span class="text-[10px] font-black uppercase tracking-[0.3em]">${msg.role === 'user' ? 'Jaime' : 'FYCO Intel'}</span></div>
+                                        <div class="whitespace-pre-wrap font-medium">${msg.text}</div>
+                                    </div>
+                                    ${msg.role === 'user' ? '<div class="w-10 h-10 rounded-xl bg-black/5 flex-shrink-0 flex items-center justify-center text-black"><i data-lucide="user"></i></div>' : ''}
+                                </div>`).join('')}
+                            ${isChatLoading ? `<div class="flex justify-start gap-4"><div class="w-10 h-10 rounded-xl bg-black text-white flex items-center justify-center"><i data-lucide="sparkles" class="animate-pulse"></i></div><div class="bg-white border p-10 rounded-[2.5rem]"><i data-lucide="loader-2" class="animate-spin opacity-30"></i></div></div>` : ''}
+                            <div id="chat-end"></div>
+                        </div>
+
+                        <div class="w-full max-w-xl mx-auto mb-16 relative group">
+                            <form onsubmit="sendMessage(event)" class="bg-white border border-black/10 rounded-2xl p-1.5 shadow-xl flex items-center transition-all focus-within:border-black">
+                                <div class="p-2 opacity-20 text-black"><i data-lucide="align-left"></i></div>
+                                <input id="chat-input" type="text" placeholder="Escribe para resumir..." class="flex-1 bg-transparent py-2 px-2 outline-none text-sm font-medium text-black">
+                                <button type="submit" class="w-10 h-10 bg-black text-white rounded-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-all"><i data-lucide="send"></i></button>
+                            </form>
+                        </div>
+                    </main>
+                </div>`;
+            const scrollBox = document.getElementById('chat-messages');
+            if(scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+        }
+
+        function renderFocus(container) {
+            const isStudy = timerMode === 'study';
+            document.body.className = `transition-theme selection:bg-current selection:text-white ${isStudy ? 'mode-study' : 'mode-rest'}`;
+            container.innerHTML = `
+                <div class="max-w-7xl mx-auto px-6 py-12 flex flex-col items-center justify-center min-h-[70vh]">
+                    <div class="text-center space-y-12">
+                        <header class="space-y-4">
+                            <div class="flex justify-center items-center gap-4 mb-2"><i data-lucide="${isStudy ? 'brain' : 'coffee'}"></i>${isTimerRunning && isStudy ? `<div class="flex items-center gap-2 px-3 py-1 bg-white/10 rounded-full border border-white/20"><i data-lucide="volume-2" class="animate-pulse"></i><span class="text-[10px] font-bold uppercase tracking-widest italic tracking-widest italic">Avión Activo</span></div>` : ''}</div>
+                            <h1 class="text-xs font-black uppercase tracking-[0.5em] opacity-50">${isStudy ? 'BLOQUE CONCENTRACIÓN' : 'TIEMPO RECARGA'}</h1>
+                            <p class="timer-display tabular-nums">${formatTime(timeLeft)}</p>
+                        </header>
+                        <div class="flex flex-wrap justify-center gap-8 items-center pt-8">
+                            <button onclick="resetTimer()" class="p-6 rounded-full border border-current opacity-30 hover:opacity-100 btn-interact"><i data-lucide="rotate-ccw"></i></button>
+                            <button onclick="toggleTimer()" class="p-10 rounded-full border-2 border-current transition-all transform active:scale-95 ${isTimerRunning ? 'bg-current text-white' : ''} btn-interact">
+                                <i data-lucide="${isTimerRunning ? 'pause' : 'play'}" class="${isTimerRunning ? (isStudy ? 'text-black' : 'text-white') : ''}"></i>
+                            </button>
+                            <button onclick="switchTimerMode()" class="p-6 rounded-full border border-current opacity-30 hover:opacity-100 text-[10px] font-black uppercase tracking-widest btn-interact">Saltar</button>
+                        </div>
+                    </div>
+                </div>`;
+        }
+
+        function renderDetails(container) {
+            const s = scheduleData.find(x => x.id === selectedSubjectId) || scheduleData[0];
+            container.innerHTML = `
+                <div class="max-w-7xl mx-auto px-6 py-12">
+                    <header class="mb-24">
+                        <button onclick="setView('home')" class="mb-8 opacity-40 uppercase text-[10px] font-black tracking-widest flex items-center gap-2 hover:opacity-100 text-black btn-interact"><i data-lucide="chevron-left"></i> Regresar</button>
+                        <h1 class="text-6xl font-light uppercase tracking-widest text-black leading-tight">${s.name}</h1>
+                        <div class="mt-4 text-[10px] font-bold uppercase tracking-[0.2em] opacity-40 text-black">${s.isRecovery ? 'RECUPERACIÓN JUNIO' : 'SEMESTRE II'}</div>
+                    </header>
+                    <div class="grid md:grid-cols-2 gap-20">
+                        <div><h3 class="font-black uppercase text-xs mb-8 text-black">Temario Oficial</h3>${s.details.temario.map(t=>`<p class="py-4 border-b border-black/5 uppercase text-sm font-medium tracking-tight text-black">${t}</p>`).join('')}</div>
+                        <div><h3 class="font-black uppercase text-xs mb-8 text-black">Examen Final</h3><p class="text-4xl font-light tracking-tighter text-black">${s.details.examen}</p></div>
+                    </div>
+                </div>`;
+        }
+
+        // --- MANEJADORES DE EVENTOS ---
+        function selectDate(iso) { selectedDate = new Date(iso); render(); }
+        function changeMonth(offset) { selectedDate = new Date(selectedDate.getFullYear(), selectedDate.getMonth() + offset, 1); render(); }
+        function toggleEventForm() { const form = document.getElementById('event-form'); if(form) form.classList.toggle('hidden'); }
+        
+        async function saveEvent() {
+            const start = document.getElementById('ev-in').value;
+            const end = document.getElementById('ev-out').value;
+            const txt = document.getElementById('ev-text').value;
+            if(!txt) return;
+            const key = selectedDate.toLocaleDateString('sv-SE');
+            if(!window.events[key]) window.events[key] = [];
+            window.events[key].push({ id: Date.now().toString(), startHour: start, endHour: end, text: txt });
+            window.events[key].sort((a,b) => a.startHour.localeCompare(b.startHour));
+            await window.saveEventsToCloud(key);
+            render();
+        }
+
+        async function deleteEvent(id) {
+            const key = selectedDate.toLocaleDateString('sv-SE');
+            window.events[key] = window.events[key].filter(e => e.id !== id);
+            await window.saveEventsToCloud(key);
+            render();
+        }
+
+        function setActiveGrade(id) { activeGradeSubjectId = id; render(); }
+
+        async function addGradeRow() {
+            if(!window.subjectGrades[activeGradeSubjectId]) window.subjectGrades[activeGradeSubjectId] = [];
+            window.subjectGrades[activeGradeSubjectId].push({ id: Date.now().toString(), name: '', weight: 0, score: 0 });
+            await window.saveGradesToCloud(activeGradeSubjectId);
+            render();
+        }
+
+        async function updateGradeRow(id, field, value) {
+            window.subjectGrades[activeGradeSubjectId] = window.subjectGrades[activeGradeSubjectId].map(r => r.id === id ? {...r, [field]: value} : r);
+            await window.saveGradesToCloud(activeGradeSubjectId);
+            render();
+        }
+
+        async function deleteGradeRow(id) {
+            window.subjectGrades[activeGradeSubjectId] = window.subjectGrades[activeGradeSubjectId].filter(r => r.id !== id);
+            await window.saveGradesToCloud(activeGradeSubjectId);
+            render();
+        }
+
+        function showDetails(id) { selectedSubjectId = id; setView('details'); }
+
+        // --- TEMPORIZADOR ---
+        function toggleTimer() {
+            if (isTimerRunning) { clearInterval(timerInterval); isTimerRunning = false; stopNoise(); }
+            else { initAudioContext(); isTimerRunning = true; timerInterval = setInterval(() => { timeLeft--; if(timeLeft<=0) switchTimerMode(); updateTimerUI(); }, 1000); }
+            render();
+        }
+        function resetTimer() { clearInterval(timerInterval); isTimerRunning = false; timeLeft = timerMode === 'study' ? 50 * 60 : 10 * 60; stopNoise(); render(); }
+        function switchTimerMode() { timerMode = timerMode === 'study' ? 'rest' : 'study'; timeLeft = timerMode === 'study' ? 50 * 60 : 10 * 60; isTimerRunning = false; clearInterval(timerInterval); stopNoise(); render(); }
+        function updateTimerUI() { const t = document.querySelector('.timer-display'); if(t) t.innerText = formatTime(timeLeft); }
+        function formatTime(s) { return `${Math.floor(s/60).toString().padStart(2,'0')}:${(s%60).toString().padStart(2,'0')}`; }
+
+        function initAudioContext() { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+        function startNoise() {
+            if(noiseSource || timerMode !== 'study' || currentView !== 'focus' || !isTimerRunning) return;
+            initAudioContext();
+            const bufferSize = 2 * audioCtx.sampleRate;
+            const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const output = noiseBuffer.getChannelData(0);
+            let lastOut = 0.0;
+            for (let i = 0; i < bufferSize; i++) {
+                const white = Math.random() * 2 - 1;
+                output[i] = (lastOut + (0.02 * white)) / 1.02;
+                lastOut = output[i];
+                output[i] *= 3.5; 
+            }
+            noiseSource = audioCtx.createBufferSource();
+            noiseSource.buffer = noiseBuffer;
+            noiseSource.loop = true;
+            const lowpass = audioCtx.createBiquadFilter();
+            lowpass.type = 'lowpass'; lowpass.frequency.setValueAtTime(400, audioCtx.currentTime); 
+            const gain = audioCtx.createGain(); gain.gain.setValueAtTime(0.06, audioCtx.currentTime);
+            noiseSource.connect(lowpass); lowpass.connect(gain); gain.connect(audioCtx.destination);
+            noiseSource.start();
+        }
+        function stopNoise() { if (noiseSource) { try { noiseSource.stop(); } catch(e){} noiseSource = null; } }
+
+        setInterval(() => { if(isTimerRunning && timerMode === 'study' && currentView === 'focus') startNoise(); else stopNoise(); }, 500);
+
+        // --- IA ---
+        const API_KEY = ""; 
+        async function sendMessage(e) {
+            e.preventDefault();
+            const input = document.getElementById('chat-input');
+            if(!input) return;
+            const userText = input.value.trim();
+            if(!userText || isChatLoading) return;
+            chatMessages.push({ role: 'user', text: userText });
+            input.value = ''; isChatLoading = true; render();
+            try {
+                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${API_KEY}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ contents: [{ parts: [{ text: "Como experto en FYCO de la UCA, resume o resuelve esto para Jaime con jerarquía y negritas: " + userText }] }] })
+                });
+                const data = await res.json();
+                chatMessages.push({ role: 'assistant', text: data.candidates?.[0]?.content?.parts?.[0]?.text || "Sin respuesta." });
+            } catch (err) { chatMessages.push({ role: 'assistant', text: "Error de red." }); }
+            isChatLoading = false; render();
+        }
+    </script>
+</body>
+</html>
